@@ -10,7 +10,7 @@ reShapr runs anywhere a container or a JVM can, so it fits naturally into manage
 
 | Platform | Status |
 |:---------|:-------|
-| _None yet_ | [Looking for contributions](https://github.com/reshaprio/community/issues) |
+| [Coolify](coolify/) | Community-tested on Coolify 4.7.10 |
 
 Don't see your platform listed? [Open an issue](https://github.com/reshaprio/community/issues) or contribute a guide directly.
 
