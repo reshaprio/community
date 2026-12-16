@@ -1,0 +1,147 @@
+# Minimal OTEL stack: 1 OpenTelemetry collector + 1 Jaeger (in-memory storage, UI).
+#   AgentGateway --OTLP/HTTP 4318--> otel-collector --OTLP/gRPC--> jaeger (UI 16686)
+#   Reshapr      --OTLP/gRPC 4317--> otel-collector
+# Verified versions: otel/opentelemetry-collector 0.167.0 ("core" distribution),
+# jaegertracing/jaeger 2.23.0 (Jaeger v2, all-in-one, listens on 0.0.0.0 via JAEGER_LISTEN_HOST).
+# Note: for collector >= 0.16x, the gRPC exporter is named "otlp_grpc" ("otlp" is a deprecated alias),
+# and the "batch" processor is deprecated (batching is handled by the exporter), hence its omission.
+# kubectl apply -f 06-otel-stack.yaml
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability
+---
+########################################################################
+# Jaeger v2 all-in-one (in-memory: traces disappear on restart)
+########################################################################
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  namespace: observability
+  labels: { app: jaeger }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: jaeger }
+  template:
+    metadata:
+      labels: { app: jaeger }
+    spec:
+      containers:
+        - name: jaeger
+          image: jaegertracing/jaeger:2.23.0
+          ports:
+            - { name: otlp-grpc, containerPort: 4317 }
+            - { name: ui, containerPort: 16686 }
+            - { name: health, containerPort: 13133 }
+          readinessProbe:
+            tcpSocket: { port: 16686 }
+            initialDelaySeconds: 3
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  namespace: observability
+spec:
+  selector: { app: jaeger }
+  ports:
+    - { name: otlp-grpc, port: 4317, targetPort: 4317 }
+    - { name: ui, port: 16686, targetPort: 16686 }
+---
+########################################################################
+# OpenTelemetry collector: single entry point for AG and Reshapr
+########################################################################
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector
+  namespace: observability
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    exporters:
+      otlp_grpc/jaeger:
+        endpoint: jaeger.observability.svc.cluster.local:4317
+        tls:
+          insecure: true
+      # One line per received batch: useful for verifying that each component is sending data.
+      # The Reshapr proxy (Quarkus) also sends OTLP metrics and logs. Since Jaeger only
+      # handles traces, metrics and logs are displayed only in the collector logs.
+      debug:
+        verbosity: basic
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    service:
+      extensions: [health_check]
+      pipelines:
+        traces:
+          receivers: [otlp]
+          exporters: [otlp_grpc/jaeger, debug]
+        metrics:
+          receivers: [otlp]
+          exporters: [debug]
+        logs:
+          receivers: [otlp]
+          exporters: [debug]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: otel-collector
+  namespace: observability
+  labels: { app: otel-collector }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: otel-collector }
+  template:
+    metadata:
+      labels: { app: otel-collector }
+      annotations:
+        # Change the value to force a restart after modifying the ConfigMap.
+        config-rev: "1"
+    spec:
+      containers:
+        - name: otel-collector
+          image: otel/opentelemetry-collector:0.167.0
+          args: ["--config=/etc/otelcol/config.yaml"]
+          ports:
+            - { name: otlp-grpc, containerPort: 4317 }
+            - { name: otlp-http, containerPort: 4318 }
+            - { name: health, containerPort: 13133 }
+          readinessProbe:
+            httpGet: { path: /, port: 13133 }
+            initialDelaySeconds: 3
+          volumeMounts:
+            - { name: config, mountPath: /etc/otelcol }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+      volumes:
+        - name: config
+          configMap: { name: otel-collector }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: otel-collector
+  namespace: observability
+spec:
+  selector: { app: otel-collector }
+  ports:
+    # appProtocol helps AgentGateway (and other proxies) select HTTP/2 for gRPC.
+    - { name: otlp-grpc, port: 4317, targetPort: 4317, appProtocol: kubernetes.io/h2c }
+    - { name: otlp-http, port: 4318, targetPort: 4318 }

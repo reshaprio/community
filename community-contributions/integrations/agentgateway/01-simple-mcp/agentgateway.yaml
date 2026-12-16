@@ -1,0 +1,48 @@
+# Pattern 1: expose a reShapr MCP server through agentgateway, no authentication.
+# agentgateway (Kubernetes, tested with v1.8.1) reaches the reShapr proxy through its
+# in-cluster Service and exposes it on the Gateway under /mcp-open-meteo.
+#
+# Assumptions:
+#   - the Gateway "agentgateway-proxy" lives in namespace agentgateway-system;
+#   - the reShapr proxy Service is reshapr-proxy.reshapr-proxies, port 7777;
+#   - the reShapr Exposition path is /mcp/<organization>/<service>-<version>-<plan>
+#     (use the path of your own Exposition, as shown by `reshapr expo list`).
+#
+# kubectl create namespace agentgateway-dev
+# kubectl apply -f agentgateway.yaml
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: mcp-open-meteo-backend
+  namespace: agentgateway-dev
+spec:
+  mcp:
+    targets:
+      - name: reshapr-open-meteo
+        static:
+          host: reshapr-proxy.reshapr-proxies.svc.cluster.local
+          port: 7777
+          # The leading "/" is mandatory: agentgateway concatenates the path as is,
+          # and "mcp/reshapr/..." produces a 404 from the reShapr proxy.
+          path: /mcp/reshapr/open-meteo-weather-forecast-api-1-0-default
+          protocol: StreamableHTTP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-open-meteo
+  namespace: agentgateway-dev
+spec:
+  parentRefs:
+    - name: agentgateway-proxy
+      namespace: agentgateway-system
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /mcp-open-meteo
+      backendRefs:
+        - group: agentgateway.dev
+          kind: AgentgatewayBackend
+          name: mcp-open-meteo-backend

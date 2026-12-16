@@ -1,0 +1,49 @@
+# Pattern 3: route reShapr's elicitation pages (/elicitation/form, /elicitation/callback)
+# through agentgateway too, so the reShapr proxy no longer needs its own Ingress.
+# MCP clients and browsers only ever talk to agentgateway (plus Keycloak, the IdP).
+#
+# This is a plain HTTP route (not an MCP backend), kept separate from the mcp-open-meteo
+# route so that the jwtAuthentication policy does NOT apply to it: the browser has no
+# bearer token on these pages. reShapr protects the callback with its signed "state".
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: reshapr-elicitation
+  namespace: agentgateway-dev
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway-proxy
+      namespace: agentgateway-system
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /elicitation/
+        - path:
+            type: PathPrefix
+            value: /static/     # To load Reshapr CSS and logo on Elicitation HTML files  
+      backendRefs:
+        - group: ""
+          kind: Service
+          name: reshapr-proxy
+          namespace: reshapr-proxies
+          port: 7777
+---
+# Cross-namespace reference HTTPRoute (agentgateway-dev) -> Service (reshapr-proxies)
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-agentgateway-dev-routes
+  namespace: reshapr-proxies
+spec:
+  from:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      namespace: agentgateway-dev
+  to:
+    - group: ""
+      kind: Service
+      name: reshapr-proxy

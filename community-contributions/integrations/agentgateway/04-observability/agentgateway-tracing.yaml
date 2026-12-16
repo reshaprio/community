@@ -1,0 +1,68 @@
+# agentgateway -> OTEL collector (OTLP/HTTP traces).
+# Fields checked in controller/api/v1alpha1/agentgateway/agentgateway_policy_types.go (v1.8.1):
+#   spec.frontend.tracing { backendRef|url, protocol (GRPC by default | HTTP), path,
+#                           attributes, resources, randomSampling, clientSampling, ... }
+# "frontend" policies can only target a Gateway, so this policy lives in the Gateway's namespace.
+#
+# W3C propagation: agentgateway reads the incoming "traceparent" (if any) and injects a new
+# one (its outgoing MCP span as parent) into the HTTP request sent to reShapr. It also copies
+# it into params._meta (SEP-414). Nothing else to configure.
+# kubectl apply -f agentgateway-tracing.yaml
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: otel-tracing
+  namespace: agentgateway-system
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: agentgateway-proxy
+  frontend:
+    tracing:
+      backendRef:
+        group: ""
+        kind: Service
+        name: otel-collector
+        namespace: observability
+        port: 4318
+      protocol: HTTP              # default path: /v1/traces
+      # Alternative without ReferenceGrant:
+      # url: http://otel-collector.observability.svc.cluster.local:4318
+      #
+      # Requests WITHOUT traceparent are not traced unless randomSampling is set (off by default).
+      randomSampling: "true"      # 100% for a lab; e.g. "0.1" for 10%
+      # Requests WITH a sampled traceparent (-01): 100% by default, written here for clarity.
+      clientSampling: "true"
+      resources:
+        - name: service.name
+          expression: '"agentgateway"'
+        - name: service.namespace
+          expression: '"agentgateway-system"'
+        - name: deployment.environment.name
+          expression: '"minikube"'
+      attributes:
+        add:
+          # Caller identity from the JWT validated by the mcp-open-meteo-authn policy
+          # (if the expression fails, e.g. no token, the attribute is simply omitted)
+          - name: enduser.id
+            expression: 'jwt.sub'
+          - name: enduser.client_id
+            expression: 'jwt.azp'
+---
+# Lets the policy (namespace agentgateway-system) reference the collector Service.
+apiVersion: gateway.networking.k8s.io/v1beta1
+kind: ReferenceGrant
+metadata:
+  name: allow-agentgateway-tracing
+  namespace: observability
+spec:
+  from:
+    - group: agentgateway.dev
+      kind: AgentgatewayPolicy
+      namespace: agentgateway-system
+  to:
+    - group: ""
+      kind: Service
+      name: otel-collector

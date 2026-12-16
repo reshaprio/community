@@ -1,0 +1,96 @@
+# Pattern 2: OAuth double validation (zero trust) + backend OAuth elicitation.
+#   1. agentgateway validates the 3rdparty token and serves the MCP protected resource
+#      metadata (RFC 9728) to MCP clients;
+#   2. it forwards the SAME token to reShapr, which validates it again;
+#   3. reShapr obtains a separate backend token through OAuth elicitation (see reshapr.sh).
+#
+# Fields checked against agentgateway v1.8.1 (controller/api/v1alpha1/agentgateway/*.go).
+# This file replaces the resources of pattern 1 (same names).
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayBackend
+metadata:
+  name: mcp-open-meteo-oauth-elicitation-backend
+  namespace: agentgateway-dev
+spec:
+  mcp:
+    targets:
+    - name: mcp-open-meteo-oauth-elicitation-target
+      static:
+        host: reshapr-proxy.reshapr-proxies.svc.cluster.local
+        port: 7777
+        path: /mcp/reshapr/open-meteo-weather-forecast-api-1-0-oauth-with-elicitation
+        protocol: StreamableHTTP
+  #policies:
+    #auth:
+      # JWT policy removes Authorization header after apres validation.
+      # We should add passthrough to add it on output with AgentGateway < v1.5
+      #passthrough: {}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: mcp-open-meteo-oauth-elicitation
+  namespace: agentgateway-dev
+spec:
+  parentRefs:
+    - name: agentgateway-proxy
+      namespace: agentgateway-system
+  rules:
+    - matches:
+      - path:
+          type: PathPrefix
+          value: /mcp-open-meteo-oauth-elicitation
+      - path:
+          type: PathPrefix
+          value: /.well-known/oauth-protected-resource/mcp-open-meteo-oauth-elicitation
+      backendRefs:
+      - name: mcp-open-meteo-oauth-elicitation-backend
+        group: agentgateway.dev
+        kind: AgentgatewayBackend  
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: mcp-open-meteo-authn
+  namespace: agentgateway-dev
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: mcp-open-meteo-oauth-elicitation
+  traffic:
+    jwtAuthentication:
+      mode: Strict                      
+      providers:                        
+        - issuer: https://keycloak.192.168.49.2.nip.io/realms/3rdparty  
+          #audiences:
+            #- http://localhost:8080/mcp-open-meteo-oauth-elicitation
+          jwks:
+            remote:
+              backendRef:
+                kind: Service
+                name: keycloak
+                namespace: keycloak
+                port: 8080
+              jwksPath: /realms/3rdparty/protocol/openid-connect/certs
+              # Alternative if the cross-namespace reference is refused:
+              # url: http://keycloak.keycloak.svc.cluster.local:8080/realms/3rdparty/protocol/openid-connect/certs
+      # Alternative a backend passthrough (v1.5+)
+      preserveToken: true
+      mcp:
+        resourceMetadata:
+          resource: http://localhost:8080/mcp-open-meteo-oauth-elicitation
+          authorizationServers:
+            - https://keycloak.192.168.49.2.nip.io/realms/3rdparty
+          scopesSupported:
+            - openid
+            #- mcp:invoke
+          bearerMethodsSupported:
+            - header
+    # Optional: also check the scope at AgentGateway level
+    authorization:
+      action: Allow
+      policy:
+        matchExpressions:
+          - 'has(jwt.scope) && jwt.scope.contains("openid")'
